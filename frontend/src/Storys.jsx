@@ -65,6 +65,7 @@ export default function Storys({ feed = 'animals' }) {
   });
   const [openId, setOpenId] = useState(null);
   const [syncing, setSyncing] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
 
   async function refresh() {
     try {
@@ -115,6 +116,10 @@ export default function Storys({ feed = 'animals' }) {
               {typeof run.kept === 'number' && <> · {run.kept} kvar</>}
             </span>
           ) : <span>Ingen körning ännu</span>}
+          <button onClick={() => setLinkOpen(o => !o)}
+            className={`px-2 py-1 rounded-md border ${linkOpen ? 'bg-slate-900 text-white border-slate-900' : 'border-slate-300 hover:bg-slate-100'}`}>
+            Förfrågan från länk
+          </button>
           {data.sync_configured && (
             <button onClick={syncNow} disabled={syncing}
               className="px-2 py-1 rounded-md border border-slate-300 hover:bg-slate-100 disabled:opacity-50">
@@ -124,6 +129,7 @@ export default function Storys({ feed = 'animals' }) {
         </div>
       </div>
       {run?.note && <p className="text-xs text-slate-500 mb-3">{run.note}</p>}
+      {linkOpen && <LinkRequest feed={feed} onClose={() => setLinkOpen(false)} />}
       {error && <div className="text-sm text-red-700 mb-3">{error}</div>}
 
       <div className="flex gap-1 border-b border-slate-200 mb-4 overflow-x-auto">
@@ -347,6 +353,70 @@ function Box({ title, children }) {
     <div className="bg-white border border-slate-200 rounded-lg p-3">
       <div className="text-xs font-semibold text-slate-700 mb-1">{title}</div>
       <div className="text-xs text-slate-700">{children}</div>
+    </div>
+  );
+}
+
+// ---------- Förfrågan från egen länk ----------
+
+function LinkRequest({ feed, onClose }) {
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [draft, setDraft] = useState(null);
+
+  async function fetchDraft(e) {
+    e?.preventDefault();
+    if (!url.trim()) return;
+    setBusy(true); setErr(''); setDraft(null);
+    try {
+      setDraft(await api('/scout/draft-from-link', { method: 'POST', body: JSON.stringify({ url: url.trim(), feed }) }));
+    } catch (ex) {
+      const m = String(ex.message || '').match(/"detail":"([^"]+)"/);
+      setErr(m ? m[1] : 'Kunde inte hämta videon. Kontrollera länken och försök igen.');
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-4 mb-4 space-y-3">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-semibold">Förfrågan från länk</div>
+          <div className="text-xs text-slate-500">Hittat en video själv? Klistra in länken så fylls förfrågan i automatiskt. Videon läggs inte till i listan.</div>
+        </div>
+        <button onClick={onClose} className="text-xs text-slate-500 hover:text-slate-800">Stäng</button>
+      </div>
+      <form onSubmit={fetchDraft} className="flex gap-2">
+        <input value={url} onChange={e => setUrl(e.target.value)} autoFocus
+          placeholder="https://www.tiktok.com/@konto/video/…"
+          className="flex-1 min-w-0 text-sm px-2 py-1.5 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400" />
+        <button type="submit" disabled={busy || !url.trim()}
+          className="px-3 py-1.5 text-xs rounded-md bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-50">
+          {busy ? 'Hämtar…' : 'Skriv förfrågan'}
+        </button>
+      </form>
+      {err && <div className="text-xs text-red-700">{err}</div>}
+      {draft && (
+        <div className="space-y-3">
+          <div className="flex gap-3 items-start">
+            {draft.thumbnail_url && <img src={draft.thumbnail_url} alt="" referrerPolicy="no-referrer"
+              className="w-16 h-24 object-cover rounded-md bg-slate-100 shrink-0" onError={e => { e.currentTarget.style.display = 'none'; }} />}
+            <div className="text-xs text-slate-600 space-y-1 min-w-0">
+              <div><span className="font-semibold text-slate-800">{draft.creator || 'Okänt konto'}</span> · {PLATFORM[draft.platform] || draft.platform}
+                {' · '}<a href={draft.url} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">Öppna videon →</a></div>
+              {draft.summary && <div>{draft.summary}</div>}
+              {draft.caption && <div className="text-slate-500 line-clamp-2">”{draft.caption}”</div>}
+              <div className={draft.drafted && draft.confidence === 'high' ? 'text-slate-500' : 'text-amber-700'}>
+                {!draft.found ? 'Plattformen visade ingen bildtext eller bild. Fyll i raderna nedan själv.'
+                  : !draft.drafted ? 'Kunde inte skriva förslag automatiskt. Fyll i raderna nedan själv.'
+                  : draft.confidence === 'high' ? 'Förslaget bygger på bildtexten och en bild ur videon. Läs igenom innan du skickar.'
+                  : 'Bildtexten säger lite om videon, så förslaget är en gissning. Titta på videon och justera raderna.'}
+              </div>
+            </div>
+          </div>
+          <RequestComposer key={draft.url + draft.request_subject} item={draft} />
+        </div>
+      )}
     </div>
   );
 }
