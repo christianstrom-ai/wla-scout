@@ -364,13 +364,16 @@ function LinkRequest({ feed, onClose }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [draft, setDraft] = useState(null);
+  const [note, setNote] = useState('');
 
-  async function fetchDraft(e) {
+  async function fetchDraft(e, withNote = false) {
     e?.preventDefault();
     if (!url.trim()) return;
-    setBusy(true); setErr(''); setDraft(null);
+    setBusy(true); setErr('');
+    if (!withNote) { setDraft(null); setNote(''); }
     try {
-      setDraft(await api('/scout/draft-from-link', { method: 'POST', body: JSON.stringify({ url: url.trim(), feed }) }));
+      setDraft(await api('/scout/draft-from-link', { method: 'POST',
+        body: JSON.stringify({ url: url.trim(), feed, note: withNote ? note.trim() : null }) }));
     } catch (ex) {
       const m = String(ex.message || '').match(/"detail":"([^"]+)"/);
       setErr(m ? m[1] : 'Kunde inte hämta videon. Kontrollera länken och försök igen.');
@@ -407,13 +410,25 @@ function LinkRequest({ feed, onClose }) {
               {draft.summary && <div>{draft.summary}</div>}
               {draft.caption && <div className="text-slate-500 line-clamp-2">”{draft.caption}”</div>}
               <div className={draft.drafted && draft.confidence === 'high' ? 'text-slate-500' : 'text-amber-700'}>
-                {!draft.found ? 'Plattformen visade ingen bildtext eller bild. Fyll i raderna nedan själv.'
-                  : !draft.drafted ? 'Kunde inte skriva förslag automatiskt. Fyll i raderna nedan själv.'
+                {!draft.drafted ? (draft.found
+                    ? 'Kunde inte skriva förslag automatiskt. Beskriv videon kort nedan så skrivs raderna åt dig.'
+                    : 'Plattformen visade ingen bildtext eller bild. Beskriv videon kort nedan så skrivs raderna åt dig.')
                   : draft.confidence === 'high' ? 'Förslaget bygger på bildtexten och en bild ur videon. Läs igenom innan du skickar.'
-                  : 'Bildtexten säger lite om videon, så förslaget är en gissning. Titta på videon och justera raderna.'}
+                  : 'Bildtexten säger lite om videon, så förslaget är en gissning. Beskriv videon nedan för ett bättre förslag.'}
               </div>
             </div>
           </div>
+          {(!draft.drafted || draft.confidence !== 'high' || note) && (
+            <form onSubmit={e => fetchDraft(e, true)} className="space-y-2">
+              <textarea value={note} onChange={e => setNote(e.target.value)} rows={2}
+                placeholder="Vad händer i videon? Svenska går bra, t.ex. ”kvinna hittar en kattunge i en dagvattenbrunn och tar hem den, nu två månader senare mår den bra”"
+                className="w-full text-sm px-2 py-1.5 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400" />
+              <button type="submit" disabled={busy || !note.trim()}
+                className="px-3 py-1.5 text-xs rounded-md bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-50">
+                {busy ? 'Skriver…' : 'Skriv förslag från beskrivningen'}
+              </button>
+            </form>
+          )}
           <RequestComposer key={draft.url + draft.request_subject} item={draft} />
         </div>
       )}

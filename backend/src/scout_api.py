@@ -173,6 +173,7 @@ def scout_proofread(payload: ProofreadPayload, user: str = Depends(require_auth)
 class LinkDraftPayload(BaseModel):
     url: str
     feed: str = "animals"
+    note: str | None = None
 
 
 @router.post("/scout/draft-from-link")
@@ -192,6 +193,7 @@ def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require
     except Exception:  # noqa: BLE001
         raise HTTPException(502, "Kunde inte hämta videon. Kontrollera länken och försök igen.")
 
+    meta["editor_note"] = (payload.note or "").strip()[:1500]
     result = {
         "id": f"link-{abs(hash(meta['url'])) % 10**10}", "feed": feed,
         "platform": meta["platform"], "url": meta["url"],
@@ -201,7 +203,7 @@ def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require
         "request_subject": "", "request_hook": "", "request_topic": "", "creator_name": "",
         "summary": "", "confidence": "low", "drafted": False,
     }
-    if not settings.anthropic_api_key or not (meta["caption"] or meta["thumbnail_url"]):
+    if not settings.anthropic_api_key or not (meta["caption"] or meta["thumbnail_url"] or meta["editor_note"]):
         return result
 
     import anthropic
