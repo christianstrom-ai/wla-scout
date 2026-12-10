@@ -78,6 +78,52 @@ def parse_instagram_og(og: dict) -> dict:
             "thumbnail_url": og.get("og:image") or ""}
 
 
+def instagram_shortcode(url: str) -> str | None:
+    m = re.search(r"instagram\.com/(?:[A-Za-z0-9._]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", url)
+    return m.group(1) if m else None
+
+
+def _strip_tags(s: str) -> str:
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"[ \t]+", " ", html.unescape(s)).strip()
+
+
+def parse_instagram_embed(page: str) -> dict:
+    """Instagrams inbäddningssida (/embed/captioned/) visas utan inloggning och
+    innehåller konto, bildtext och en bild."""
+    handle, caption, thumb = "", "", ""
+    m = re.search(r'class="CaptionUsername"[^>]*>([^<]+)</a>', page)
+    if m:
+        handle = m.group(1).strip()
+    if not handle:
+        m = re.search(r'class="UsernameText"[^>]*>([^<]+)<', page)
+        handle = m.group(1).strip() if m else ""
+    if not handle:
+        m = re.search(r'\\?"username\\?"\s*:\s*\\?"([A-Za-z0-9._]+)', page)
+        handle = m.group(1) if m else ""
+    m = re.search(r'<div class="Caption">(.*?)<div class="CaptionComments"', page, re.S) or \
+        re.search(r'<div class="Caption">(.*?)</div>', page, re.S)
+    if m:
+        body = re.sub(r'<a class="CaptionUsername".*?</a>', "", m.group(1), count=1, flags=re.S)
+        caption = _strip_tags(body)
+    if not caption:
+        m = re.search(r'\\?"edge_media_to_caption\\?".*?\\?"text\\?"\s*:\s*\\?"(.*?)(?<!\\)\\?"', page, re.S)
+        if m:
+            try:
+                caption = json.loads('"' + m.group(1).replace('\\"', '"').replace('"', '\\"') + '"')
+            except json.JSONDecodeError:
+                caption = m.group(1)
+    m = re.search(r'<img[^>]+class="EmbeddedMediaImage"[^>]*>', page)
+    if m:
+        src = re.search(r'src="([^"]+)"', m.group(0))
+        thumb = html.unescape(src.group(1)) if src else ""
+        if not caption:
+            alt = re.search(r'alt="([^"]*)"', m.group(0))
+            caption = html.unescape(alt.group(1)) if alt else ""
+    return {"handle": handle, "caption": caption.strip(), "thumbnail_url": thumb}
+
+
 def _clean_handle(h: str) -> str:
     h = (h or "").strip().lstrip("@")
     return f"@{h}" if h else ""
@@ -150,21 +196,35 @@ def fetch_metadata(url: str, client: httpx.Client | None = None) -> dict:
                 m = re.search(r"instagram\.com/([A-Za-z0-9._]+)/(?:reel|p)/", url)
                 if m:
                     meta["creator"] = _clean_handle(m.group(1))
+                code = instagram_shortcode(url)
+                if code:
+                    try:
+                        r = client.get(f"https://www.instagram.com/p/{code}/embed/captioned/")
+                        if r.status_code == 200:
+                            e = parse_instagram_embed(r.text)
+                            meta.update(creator=meta["creator"] or _clean_handle(e["handle"]),
+                                        caption=e["caption"], thumbnail_url=e["thumbnail_url"])
+                            meta["found"] = bool(e["caption"] or e["thumbnail_url"])
+                    except httpx.HTTPError:
+                        pass
             try:
+                if meta["found"]:
+                    raise StopIteration
                 r = client.get(url)
                 if r.status_code == 200:
                     og = _og(r.text[:400_000])
                     if platform == "instagram":
                         p = parse_instagram_og(og)
                         meta.update(creator=meta["creator"] or _clean_handle(p["handle"]),
-                                    author_name=p["author_name"], caption=p["caption"],
-                                    thumbnail_url=p["thumbnail_url"])
+                                    author_name=p["author_name"],
+                                    caption=meta["caption"] or p["caption"],
+                                    thumbnail_url=meta["thumbnail_url"] or p["thumbnail_url"])
                     else:
                         meta.update(caption=(og.get("og:description") or og.get("og:title") or ""),
                                     author_name=og.get("og:title") or "",
                                     thumbnail_url=og.get("og:image") or "")
                     meta["found"] = bool(meta["caption"] or meta["thumbnail_url"])
-            except httpx.HTTPError:
+            except (httpx.HTTPError, StopIteration):
                 pass
             if platform == "instagram" and meta["creator"]:
                 meta["creator_url"] = f"https://www.instagram.com/{meta['creator'][1:]}/"
@@ -221,6 +281,9 @@ def draft_fields(meta: dict, feed: str, image: tuple[str, str] | None, client, m
     facts = (f"Platform: {meta['platform']}\nAccount: {meta.get('creator') or 'unknown'}\n"
              f"Display name: {meta.get('author_name') or 'unknown'}\n"
              f"Caption / description:\n\"\"\"\n{meta.get('caption') or '(none found)'}\n\"\"\"")
+    if meta.get("editor_note"):
+        facts += ("\n\nThe editor watched the video and describes it like this (may be in Swedish; "
+                  "trust it over the caption):\n\"\"\"\n" + meta["editor_note"] + "\n\"\"\"")
     content: list = []
     if image:
         content.append({"type": "image", "source": {"type": "base64", "media_type": image[0], "data": image[1]}})
