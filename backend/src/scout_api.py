@@ -170,6 +170,58 @@ def scout_proofread(payload: ProofreadPayload, user: str = Depends(require_auth)
     return {"text": out or text, "changed": bool(out) and out != text}
 
 
+class LinkDraftPayload(BaseModel):
+    url: str
+    feed: str = "animals"
+
+
+@router.post("/scout/draft-from-link")
+def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require_auth),
+                          db: Session = Depends(get_db)):
+    """Förfrågan för en video som teamet hittat själv: hämta konto, bildtext och
+    en bild, och låt Claude föreslå de tre engelska raderna till mallen."""
+    from .services import link_draft
+    url = (payload.url or "").strip()
+    if not url or len(url) > 2000:
+        raise HTTPException(400, "Klistra in en länk till videon")
+    feed = payload.feed if payload.feed in ("animals", "human") else "animals"
+    try:
+        meta = link_draft.fetch_metadata(url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(502, "Kunde inte hämta videon. Kontrollera länken och försök igen.")
+
+    result = {
+        "id": f"link-{abs(hash(meta['url'])) % 10**10}", "feed": feed,
+        "platform": meta["platform"], "url": meta["url"],
+        "creator": meta["creator"], "creator_url": meta["creator_url"],
+        "caption": meta["caption"], "thumbnail_url": meta["thumbnail_url"],
+        "found": meta["found"],
+        "request_subject": "", "request_hook": "", "request_topic": "", "creator_name": "",
+        "summary": "", "confidence": "low", "drafted": False,
+    }
+    if not settings.anthropic_api_key or not (meta["caption"] or meta["thumbnail_url"]):
+        return result
+
+    import anthropic
+    from .services.llm import _cost
+    model = settings.anthropic_model_escalate
+    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    image = link_draft.fetch_image_b64(meta["thumbnail_url"])
+    try:
+        fields, usage = link_draft.draft_fields(meta, feed, image, client, model)
+    except Exception:  # noqa: BLE001
+        return result  # utkastet blir utan förslag; teamet fyller i själv
+    result.update(fields, drafted=bool(fields["request_subject"]))
+    now = datetime.now(timezone.utc)
+    db.add(models.RunLog(kind="link_draft", status="ok", started_at=now, finished_at=now,
+                         llm_calls=1, llm_tokens_in=usage.input_tokens,
+                         llm_tokens_out=usage.output_tokens, llm_cost_usd=_cost(usage, model)))
+    db.commit()
+    return result
+
+
 @router.post("/admin/scout-sync")
 def admin_scout_sync(user: str = Depends(require_auth), db: Session = Depends(get_db)):
     """Synka Storys direkt i stället för att vänta på nästa 15-minutersjobb."""
