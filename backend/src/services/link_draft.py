@@ -142,7 +142,7 @@ def fetch_metadata(url: str, client: httpx.Client | None = None) -> dict:
     client = client or httpx.Client(timeout=TIMEOUT, follow_redirects=True,
                                     headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
     meta = {"platform": platform, "url": url, "creator": "", "creator_url": "", "author_name": "",
-            "caption": "", "thumbnail_url": "", "found": False}
+            "caption": "", "thumbnail_url": "", "found": False, "debug": []}
     try:
         if platform == "tiktok":
             # Korta vm.tiktok.com-länkar: följ omdirigeringen först.
@@ -200,6 +200,7 @@ def fetch_metadata(url: str, client: httpx.Client | None = None) -> dict:
                 if code:
                     try:
                         r = client.get(f"https://www.instagram.com/p/{code}/embed/captioned/")
+                        meta["debug"].append(f"embed {r.status_code} {len(r.text)}b")
                         if r.status_code == 200:
                             e = parse_instagram_embed(r.text)
                             meta.update(creator=meta["creator"] or _clean_handle(e["handle"]),
@@ -211,6 +212,7 @@ def fetch_metadata(url: str, client: httpx.Client | None = None) -> dict:
                 if meta["found"]:
                     raise StopIteration
                 r = client.get(url)
+                meta["debug"].append(f"page {r.status_code} {len(r.text)}b")
                 if r.status_code == 200:
                     og = _og(r.text[:400_000])
                     if platform == "instagram":
@@ -257,7 +259,7 @@ def fetch_image_b64(url: str, client: httpx.Client | None = None) -> tuple[str, 
 
 DRAFT_SYSTEM = """You help a video editor at Newsner write a personal outreach message to the private person who posted a video. {desk}
 
-You get what is known about one video: platform, account, display name, caption/description and usually one frame from it. Fill in three short English phrases that slot into this fixed template:
+You get what is known about one video: platform, account, display name, caption/description and usually one frame from it. Sometimes the editor instead attaches a screenshot of the post (with the account name, caption and video frame visible); then read the account handle, caption and what happens from the screenshot. Fill in three short English phrases that slot into this fixed template:
 
 "I recently came across your video of {{request_subject}}, and I just had to reach out. {{request_hook}} ... Would you be open to a short Zoom interview where you tell us a little more about {{request_topic}}?"
 
@@ -266,6 +268,7 @@ You get what is known about one video: platform, account, display name, caption/
 - request_topic: a phrase completing "tell us a little more about …" (e.g. "how she is doing today and what happened after the rescue").
 - creator_first_name: the person's first name only if the caption, display name or account clearly gives it, else "".
 - summary_sv: one Swedish sentence saying what the video seems to show, so the editor can check you understood it.
+- account_handle: the poster's account handle without "@" if you can read it from a screenshot, else "".
 - confidence: "high" if the caption/frame make the story clear, "low" if you had to guess.
 
 Reply with ONLY a JSON object with exactly these keys."""
@@ -304,6 +307,6 @@ def parse_draft(raw: str) -> dict:
     except json.JSONDecodeError:
         d = {}
     s = lambda k: str(d.get(k) or "").strip()  # noqa: E731
-    return {"request_subject": s("request_subject"), "request_hook": s("request_hook"),
+    return {"account_handle": s("account_handle").lstrip("@"),"request_subject": s("request_subject"), "request_hook": s("request_hook"),
             "request_topic": s("request_topic"), "creator_name": s("creator_first_name"),
             "summary": s("summary_sv"), "confidence": s("confidence") or "low"}

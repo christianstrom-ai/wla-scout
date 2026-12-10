@@ -174,6 +174,7 @@ class LinkDraftPayload(BaseModel):
     url: str
     feed: str = "animals"
     note: str | None = None
+    image: str | None = None  # skärmdump som data-URL
 
 
 @router.post("/scout/draft-from-link")
@@ -201,21 +202,35 @@ def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require
         "caption": meta["caption"], "thumbnail_url": meta["thumbnail_url"],
         "found": meta["found"],
         "request_subject": "", "request_hook": "", "request_topic": "", "creator_name": "",
-        "summary": "", "confidence": "low", "drafted": False,
+        "summary": "", "confidence": "low", "drafted": False, "debug": meta.get("debug", []),
     }
-    if not settings.anthropic_api_key or not (meta["caption"] or meta["thumbnail_url"] or meta["editor_note"]):
+    shot = None
+    if payload.image:
+        import re as _re
+        m = _re.match(r"^data:(image/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$", payload.image.strip())
+        if not m or len(m.group(2)) > 7_000_000:
+            raise HTTPException(400, "Skärmdumpen kunde inte läsas. Prova en mindre bild (jpg eller png).")
+        shot = (m.group(1), m.group(2))
+    if not settings.anthropic_api_key or not (meta["caption"] or meta["thumbnail_url"] or meta["editor_note"] or shot):
         return result
 
     import anthropic
     from .services.llm import _cost
     model = settings.anthropic_model_escalate
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-    image = link_draft.fetch_image_b64(meta["thumbnail_url"])
+    image = shot or link_draft.fetch_image_b64(meta["thumbnail_url"])
     try:
         fields, usage = link_draft.draft_fields(meta, feed, image, client, model)
     except Exception:  # noqa: BLE001
         return result  # utkastet blir utan förslag; teamet fyller i själv
+    handle = fields.pop("account_handle", "")
     result.update(fields, drafted=bool(fields["request_subject"]))
+    if handle and not result["creator"]:
+        result["creator"] = "@" + handle
+        if meta["platform"] == "instagram":
+            result["creator_url"] = f"https://www.instagram.com/{handle}/"
+        elif meta["platform"] == "tiktok":
+            result["creator_url"] = f"https://www.tiktok.com/@{handle}"
     now = datetime.now(timezone.utc)
     db.add(models.RunLog(kind="link_draft", status="ok", started_at=now, finished_at=now,
                          llm_calls=1, llm_tokens_in=usage.input_tokens,
