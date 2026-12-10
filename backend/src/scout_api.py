@@ -184,19 +184,35 @@ def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require
     en bild, och låt Claude föreslå de tre engelska raderna till mallen."""
     from .services import link_draft
     url = (payload.url or "").strip()
-    if not url or len(url) > 2000:
-        raise HTTPException(400, "Klistra in en länk till videon")
+    if len(url) > 2000 or (not url and not payload.image):
+        raise HTTPException(400, "Klistra in en länk till videon eller en skärmdump")
     feed = payload.feed if payload.feed in ("animals", "human") else "animals"
-    try:
-        meta = link_draft.fetch_metadata(url)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
-    except Exception:  # noqa: BLE001
-        raise HTTPException(502, "Kunde inte hämta videon. Kontrollera länken och försök igen.")
+    empty = {"platform": link_draft.detect_platform(url) or "", "url": url, "creator": "", "creator_url": "",
+             "author_name": "", "caption": "", "thumbnail_url": "", "found": False, "debug": []}
+    if not url:
+        meta = empty
+    else:
+        # Plattformarna kan hänga på anrop från servrar; ge hämtningen högst 15 s
+        # totalt och gå vidare med skärmdump/beskrivning om den inte hinner.
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
+        pool = ThreadPoolExecutor(max_workers=1)
+        fut = pool.submit(link_draft.fetch_metadata, url)
+        try:
+            meta = fut.result(timeout=15)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except FutTimeout:
+            meta = {**empty, "debug": ["timeout 15s"]}
+        except Exception:  # noqa: BLE001
+            meta = {**empty, "debug": ["fel vid hämtning"]}
+        finally:
+            pool.shutdown(wait=False)
+        if not meta["platform"]:
+            raise HTTPException(400, "Länken känns inte igen. Klistra in en länk från TikTok, Instagram, YouTube eller Facebook.")
 
     meta["editor_note"] = (payload.note or "").strip()[:1500]
     result = {
-        "id": f"link-{abs(hash(meta['url'])) % 10**10}", "feed": feed,
+        "id": f"link-{abs(hash(meta['url'] or 'shot')) % 10**10}", "feed": feed,
         "platform": meta["platform"], "url": meta["url"],
         "creator": meta["creator"], "creator_url": meta["creator_url"],
         "caption": meta["caption"], "thumbnail_url": meta["thumbnail_url"],

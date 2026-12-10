@@ -380,53 +380,86 @@ function shrinkImage(file, max = 1600) {
 
 function LinkRequest({ feed, onClose }) {
   const [url, setUrl] = useState('');
+  const [shot, setShot] = useState(null); // skärmdump som data-URL
+  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [draft, setDraft] = useState(null);
-  const [note, setNote] = useState('');
-
-  async function fetchDraft(e, withNote = false) {
-    e?.preventDefault();
-    if (!url.trim()) return;
-    setBusy(true); setErr('');
-    if (!withNote) { setDraft(null); setNote(''); setShot(null); }
-    try {
-      setDraft(await api('/scout/draft-from-link', { method: 'POST',
-        body: JSON.stringify({ url: url.trim(), feed, note: withNote ? note.trim() : null,
-          image: withNote ? shot : null }) }));
-    } catch (ex) {
-      const m = String(ex.message || '').match(/"detail":"([^"]+)"/);
-      setErr(m ? m[1] : 'Kunde inte hämta videon. Kontrollera länken och försök igen.');
-    } finally { setBusy(false); }
-  }
 
   async function takeImage(file) {
-    if (!file || !file.type.startsWith('image/')) return;
+    if (!file || !file.type?.startsWith('image/')) return;
     try { setShot(await shrinkImage(file)); setErr(''); }
     catch { setErr('Kunde inte läsa bilden. Prova en annan skärmdump.'); }
   }
+  // Cmd+V fungerar var som helst i rutan, även i länkfältet.
   function onPaste(e) {
     const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith('image/'));
     if (f) { e.preventDefault(); takeImage(f); }
   }
 
+  async function submit(e) {
+    e?.preventDefault();
+    if (!url.trim() && !shot) return;
+    setBusy(true); setErr('');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45000);
+    try {
+      setDraft(await api('/scout/draft-from-link', { method: 'POST', signal: ctrl.signal,
+        body: JSON.stringify({ url: url.trim(), feed, note: note.trim() || null, image: shot }) }));
+    } catch (ex) {
+      if (ex.name === 'AbortError') setErr('Det tog för lång tid. Klistra in en skärmdump av inlägget och försök igen.');
+      else {
+        const m = String(ex.message || '').match(/"detail":"([^"]+)"/);
+        setErr(m ? m[1] : 'Kunde inte skriva förfrågan. Försök igen.');
+      }
+    } finally { clearTimeout(timer); setBusy(false); }
+  }
+
+  const needsShot = draft && !draft.drafted;
+
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-4 mb-4 space-y-3">
+    <div onPaste={onPaste} onDragOver={e => e.preventDefault()}
+      onDrop={e => { e.preventDefault(); takeImage(e.dataTransfer.files?.[0]); }}
+      className="bg-white border border-slate-200 rounded-xl p-4 mb-4 space-y-3">
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="text-sm font-semibold">Förfrågan från länk</div>
-          <div className="text-xs text-slate-500">Hittat en video själv? Klistra in länken så fylls förfrågan i automatiskt. Videon läggs inte till i listan.</div>
+          <div className="text-xs text-slate-500">
+            Hittat en video själv? Klistra in länken. För Instagram och Facebook: klistra också in en skärmdump av
+            inlägget (Cmd+Shift+4, sedan Cmd+V här) där kontonamn, bildtext och video syns. Videon läggs inte till i listan.
+          </div>
         </div>
         <button onClick={onClose} className="text-xs text-slate-500 hover:text-slate-800">Stäng</button>
       </div>
-      <form onSubmit={fetchDraft} className="flex gap-2">
+      <form onSubmit={submit} className="space-y-2">
         <input value={url} onChange={e => setUrl(e.target.value)} autoFocus
-          placeholder="https://www.tiktok.com/@konto/video/…"
-          className="flex-1 min-w-0 text-sm px-2 py-1.5 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400" />
-        <button type="submit" disabled={busy || !url.trim()}
-          className="px-3 py-1.5 text-xs rounded-md bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-50">
-          {busy ? 'Hämtar…' : 'Skriv förfrågan'}
-        </button>
+          placeholder="Länk, t.ex. https://www.tiktok.com/@konto/video/…"
+          className="w-full text-sm px-2 py-1.5 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400" />
+        <div className="flex gap-3 items-stretch">
+          {shot ? (
+            <div className="relative shrink-0">
+              <img src={shot} alt="Skärmdump" className="w-20 h-28 object-cover rounded-md border border-slate-200" />
+              <button type="button" onClick={() => setShot(null)} aria-label="Ta bort skärmdump"
+                className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-slate-700 text-white text-[10px]">✕</button>
+            </div>
+          ) : (
+            <label className={`shrink-0 w-20 h-28 rounded-md border border-dashed text-[10px] grid place-items-center text-center cursor-pointer hover:bg-slate-100 ${
+              needsShot ? 'border-amber-400 bg-amber-50 text-amber-800' : 'border-slate-300 bg-slate-50 text-slate-500'}`}>
+              Klistra in<br />skärmdump<br />(Cmd+V)<br />eller klicka
+              <input type="file" accept="image/*" className="hidden" onChange={e => takeImage(e.target.files?.[0])} />
+            </label>
+          )}
+          <textarea value={note} onChange={e => setNote(e.target.value)} rows={4}
+            placeholder="Valfritt: vad händer i videon? Svenska går bra."
+            className="flex-1 min-w-0 text-sm px-2 py-1.5 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400" />
+        </div>
+        <div className="flex items-center gap-2">
+          <button type="submit" disabled={busy || (!url.trim() && !shot)}
+            className="px-3 py-1.5 text-xs rounded-md bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-50">
+            {busy ? 'Skriver…' : draft ? 'Skriv om förfrågan' : 'Skriv förfrågan'}
+          </button>
+          {busy && <span className="text-[11px] text-slate-500">Hämtar videon och skriver förslag, tar upp till en halv minut.</span>}
+        </div>
       </form>
       {err && <div className="text-xs text-red-700">{err}</div>}
       {draft && (
@@ -436,54 +469,21 @@ function LinkRequest({ feed, onClose }) {
               className="w-16 h-24 object-cover rounded-md bg-slate-100 shrink-0" onError={e => { e.currentTarget.style.display = 'none'; }} />}
             <div className="text-xs text-slate-600 space-y-1 min-w-0">
               <div><span className="font-semibold text-slate-800">{draft.creator || 'Okänt konto'}</span> · {PLATFORM[draft.platform] || draft.platform}
-                {' · '}<a href={draft.url} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">Öppna videon →</a></div>
+                {draft.url && <>{' · '}<a href={draft.url} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">Öppna videon →</a></>}</div>
               {draft.summary && <div>{draft.summary}</div>}
               {draft.caption && <div className="text-slate-500 line-clamp-2">”{draft.caption}”</div>}
               <div className={draft.drafted && draft.confidence === 'high' ? 'text-slate-500' : 'text-amber-700'}>
-                {!draft.drafted ? (draft.found
-                    ? 'Kunde inte skriva förslag automatiskt. Klistra in en skärmdump nedan så skrivs raderna åt dig.'
-                    : `${PLATFORM[draft.platform] || 'Plattformen'} släppte inte in appen. Klistra in en skärmdump nedan så skrivs raderna åt dig.`)
-                  : draft.confidence === 'high' ? 'Förslaget bygger på bildtexten och en bild ur videon. Läs igenom innan du skickar.'
-                  : 'Bildtexten säger lite om videon, så förslaget är en gissning. Beskriv videon nedan för ett bättre förslag.'}
+                {!draft.drafted
+                  ? `${PLATFORM[draft.platform] || 'Plattformen'} släppte inte in appen. Klistra in en skärmdump av inlägget ovan och tryck Skriv om förfrågan.`
+                  : draft.confidence === 'high' ? 'Läs igenom förslaget innan du skickar.'
+                  : 'Underlaget säger lite om videon, så förslaget är en gissning. Lägg till en skärmdump eller en rad om vad som händer.'}
               </div>
-            </div>
-          </div>
-          {(!draft.drafted || draft.confidence !== 'high' || note || shot) && (
-            <form onSubmit={e => fetchDraft(e, true)} onPaste={onPaste}
-              onDragOver={e => e.preventDefault()}
-              onDrop={e => { e.preventDefault(); takeImage(e.dataTransfer.files?.[0]); }}
-              className="space-y-2 border border-dashed border-slate-300 rounded-lg p-3 bg-slate-50">
-              <div className="text-xs text-slate-700">
-                <span className="font-semibold">Snabbast:</span> ta en skärmdump av inlägget där kontonamn, bildtext och videon syns
-                (Cmd+Shift+4 på Mac) och klistra in den här med Cmd+V. Du kan också dra in bilden, eller skriva kort vad som händer.
-              </div>
-              <div className="flex gap-3 items-start">
-                {shot ? (
-                  <div className="relative shrink-0">
-                    <img src={shot} alt="Skärmdump" className="w-20 h-28 object-cover rounded-md border border-slate-200" />
-                    <button type="button" onClick={() => setShot(null)}
-                      className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-slate-700 text-white text-[10px]">✕</button>
-                  </div>
-                ) : (
-                  <label className="shrink-0 w-20 h-28 rounded-md border border-slate-300 bg-white text-[10px] text-slate-500 grid place-items-center text-center cursor-pointer hover:bg-slate-100">
-                    Klistra in<br />eller välj<br />skärmdump
-                    <input type="file" accept="image/*" className="hidden" onChange={e => takeImage(e.target.files?.[0])} />
-                  </label>
-                )}
-                <textarea value={note} onChange={e => setNote(e.target.value)} rows={4}
-                  placeholder="Valfritt: vad händer i videon? Svenska går bra, t.ex. ”kvinna hittar en kattunge i en dagvattenbrunn och tar hem den”"
-                  className="flex-1 min-w-0 text-sm px-2 py-1.5 border border-slate-200 rounded-md bg-white focus:outline-none focus:border-slate-400" />
-              </div>
-              <button type="submit" disabled={busy || (!note.trim() && !shot)}
-                className="px-3 py-1.5 text-xs rounded-md bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-50">
-                {busy ? 'Skriver…' : 'Skriv förslag'}
-              </button>
-              {draft.debug?.length > 0 && !draft.found && (
+              {!draft.found && draft.debug?.length > 0 && (
                 <div className="text-[10px] text-slate-400">Hämtning: {draft.debug.join(' · ')}</div>
               )}
-            </form>
-          )}
-          <RequestComposer key={draft.url + draft.request_subject} item={draft} />
+            </div>
+          </div>
+          <RequestComposer key={(draft.url || '') + draft.request_subject + draft.request_hook} item={draft} />
         </div>
       )}
     </div>
