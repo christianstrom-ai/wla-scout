@@ -33,6 +33,9 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      # vidIQ tittar på videor i "Förfrågan från länk" (10 krediter per video)
+      - key: VIDIQ_API_KEY
+        sync: false
       - key: DASHBOARD_AUTH_PASSWORD
         sync: false
       - key: DASHBOARD_AUTH_SECRET

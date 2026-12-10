@@ -402,7 +402,7 @@ function LinkRequest({ feed, onClose }) {
     if (!url.trim() && !shot) return;
     setBusy(true); setErr('');
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 45000);
+    const timer = setTimeout(() => ctrl.abort(), 150000);
     try {
       setDraft(await api('/scout/draft-from-link', { method: 'POST', signal: ctrl.signal,
         body: JSON.stringify({ url: url.trim(), feed, note: note.trim() || null, image: shot }) }));
@@ -458,7 +458,7 @@ function LinkRequest({ feed, onClose }) {
             className="px-3 py-1.5 text-xs rounded-md bg-slate-900 text-white hover:bg-slate-700 disabled:opacity-50">
             {busy ? 'Skriver…' : draft ? 'Skriv om förfrågan' : 'Skriv förfrågan'}
           </button>
-          {busy && <span className="text-[11px] text-slate-500">Hämtar videon och skriver förslag, tar upp till en halv minut.</span>}
+          {busy && <span className="text-[11px] text-slate-500">Tittar på videon och skriver förslag. Det tar oftast en halv till en minut.</span>}
         </div>
       </form>
       {err && <div className="text-xs text-red-700">{err}</div>}
