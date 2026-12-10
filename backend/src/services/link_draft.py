@@ -259,7 +259,7 @@ def fetch_image_b64(url: str, client: httpx.Client | None = None) -> tuple[str, 
 
 DRAFT_SYSTEM = """You help a video editor at Newsner write a personal outreach message to the private person who posted a video. {desk}
 
-You get what is known about one video: platform, account, display name, caption/description and usually one frame from it. Sometimes the editor instead attaches a screenshot of the post (with the account name, caption and video frame visible); then read the account handle, caption and what happens from the screenshot. Fill in three short English phrases that slot into this fixed template:
+You get what is known about one video: platform, account, display name, caption/description, often a report from a tool that watched the whole video, and usually one frame from it. Sometimes the editor instead attaches a screenshot of the post (with the account name, caption and video frame visible); then read the account handle, caption and what happens from the screenshot. Fill in three short English phrases that slot into this fixed template:
 
 "I recently came across your video of {{request_subject}}, and I just had to reach out. {{request_hook}} ... Would you be open to a short Zoom interview where you tell us a little more about {{request_topic}}?"
 
@@ -268,7 +268,7 @@ You get what is known about one video: platform, account, display name, caption/
 - request_topic: a phrase completing "tell us a little more about …" (e.g. "how she is doing today and what happened after the rescue").
 - creator_first_name: the person's first name only if the caption, display name or account clearly gives it, else "".
 - summary_sv: one Swedish sentence saying what the video seems to show, so the editor can check you understood it.
-- account_handle: the poster's account handle without "@" if you can read it from a screenshot, else "".
+- account_handle: the poster's account handle without "@" if a screenshot or the video report shows it, else "".
 - confidence: "high" if the caption/frame make the story clear, "low" if you had to guess.
 
 Reply with ONLY a JSON object with exactly these keys."""
@@ -284,6 +284,9 @@ def draft_fields(meta: dict, feed: str, image: tuple[str, str] | None, client, m
     facts = (f"Platform: {meta['platform']}\nAccount: {meta.get('creator') or 'unknown'}\n"
              f"Display name: {meta.get('author_name') or 'unknown'}\n"
              f"Caption / description:\n\"\"\"\n{meta.get('caption') or '(none found)'}\n\"\"\"")
+    if meta.get("video_analysis"):
+        facts += ("\n\nA video-analysis tool watched the whole video and reports (trust this over the caption "
+                  "for what happens):\n\"\"\"\n" + meta["video_analysis"][:4000] + "\n\"\"\"")
     if meta.get("editor_note"):
         facts += ("\n\nThe editor watched the video and describes it like this (may be in Swedish; "
                   "trust it over the caption):\n\"\"\"\n" + meta["editor_note"] + "\n\"\"\"")

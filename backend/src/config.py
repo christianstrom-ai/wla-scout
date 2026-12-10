@@ -17,6 +17,8 @@ class Settings(BaseSettings):
 
     # Anthropic
     anthropic_api_key: str = ""
+    # vidIQ (Förfrågan från länk): nyckel från app.vidiq.com/account/settings/mcp
+    vidiq_api_key: str = ""
     anthropic_model_broad: str = "claude-haiku-4-5-20251001"
     anthropic_model_escalate: str = "claude-sonnet-4-6"
 

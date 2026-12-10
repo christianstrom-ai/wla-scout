@@ -195,8 +195,14 @@ def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require
         # Plattformarna kan hänga på anrop från servrar; ge hämtningen högst 15 s
         # totalt och gå vidare med skärmdump/beskrivning om den inte hinner.
         from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
-        pool = ThreadPoolExecutor(max_workers=1)
+        from .services import vidiq_client
+        pool = ThreadPoolExecutor(max_workers=2)
         fut = pool.submit(link_draft.fetch_metadata, url)
+        # vidIQ tittar på hela videon (samma som Claude-scouten) när nyckeln finns.
+        watch_fut = None
+        if (vidiq_client.is_configured() and not payload.image
+                and link_draft.detect_platform(url) in ("instagram", "tiktok", "youtube")):
+            watch_fut = pool.submit(vidiq_client.watch, url)
         try:
             meta = fut.result(timeout=15)
         except ValueError as exc:
@@ -209,6 +215,17 @@ def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require
             pool.shutdown(wait=False)
         if not meta["platform"]:
             raise HTTPException(400, "Länken känns inte igen. Klistra in en länk från TikTok, Instagram, YouTube eller Facebook.")
+        if watch_fut is not None:
+            try:
+                w = watch_fut.result(timeout=120)
+                meta["video_analysis"] = w["text"]
+                meta["found"] = True
+                meta["debug"] = meta.get("debug", []) + ["vidiq ok"]
+                meta["_watch_image"] = w.get("image")
+                if not meta["thumbnail_url"] and w.get("image"):
+                    meta["thumbnail_url"] = f"data:{w['image'][0]};base64,{w['image'][1]}"
+            except Exception as exc:  # noqa: BLE001
+                meta["debug"] = meta.get("debug", []) + [f"vidiq: {str(exc)[:120]}"]
 
     meta["editor_note"] = (payload.note or "").strip()[:1500]
     result = {
@@ -227,14 +244,16 @@ def scout_draft_from_link(payload: LinkDraftPayload, user: str = Depends(require
         if not m or len(m.group(2)) > 7_000_000:
             raise HTTPException(400, "Skärmdumpen kunde inte läsas. Prova en mindre bild (jpg eller png).")
         shot = (m.group(1), m.group(2))
-    if not settings.anthropic_api_key or not (meta["caption"] or meta["thumbnail_url"] or meta["editor_note"] or shot):
+    if not settings.anthropic_api_key or not (meta["caption"] or meta["thumbnail_url"] or meta["editor_note"]
+                                              or shot or meta.get("video_analysis")):
         return result
 
     import anthropic
     from .services.llm import _cost
     model = settings.anthropic_model_escalate
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-    image = shot or link_draft.fetch_image_b64(meta["thumbnail_url"])
+    image = shot or meta.get("_watch_image") or (
+        link_draft.fetch_image_b64(meta["thumbnail_url"]) if meta["thumbnail_url"].startswith("http") else None)
     try:
         fields, usage = link_draft.draft_fields(meta, feed, image, client, model)
     except Exception:  # noqa: BLE001
